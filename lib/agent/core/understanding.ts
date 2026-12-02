@@ -1,4 +1,3 @@
-
 export type UnderstandingIntent =
   | "device.open_app"
   | "web.search"
@@ -21,10 +20,12 @@ export interface UnderstandingResult {
 const APP_ALIASES: Record<string, string> = {
   youtube: "YouTube",
   "you tube": "YouTube",
+  "youtube app": "YouTube",
   chrome: "Chrome",
   "google chrome": "Chrome",
   whatsapp: "WhatsApp",
   "what's app": "WhatsApp",
+  "whatsapp app": "WhatsApp",
   instagram: "Instagram",
   insta: "Instagram",
   gmail: "Gmail",
@@ -44,9 +45,10 @@ function normalizeInput(input: string): string {
 
 function extractAppName(input: string): string | undefined {
   const cleaned = input
-    .replace(/\b(on my phone|in my phone|mere phone mein|mere mobile mein)\b/gi, "")
-    .replace(/\b(please|bhai|mere|my|phone|mobile|par|mein)\b/gi, "")
-    .replace(/\b(open|launch|start|khol|kholo|kholna|chalao|kar do)\b/gi, "")
+    .replace(/\b(on my phone|in my phone|mere phone mein|mere mobile mein)\b/gi, " ")
+    .replace(/\b(please|bhai|mere|my|the|phone|mobile|app|par|mein)\b/gi, " ")
+    .replace(/\b(open|launch|start|khol|kholo|kholna|chalao|karo|karna|kar|do)\b/gi, " ")
+    .replace(/\s+/g, " ")
     .trim();
 
   return APP_ALIASES[cleaned];
@@ -123,8 +125,8 @@ export function understandCommand(
     entities: {},
     confidence: 0.1,
     needsClarification: true,
-    clarificationQuestion: "I didn't understand that request. Can you rephrase it?",
+    clarificationQuestion:
+      "I didn't understand that request. Can you rephrase it?",
     explanation: "No supported intent was detected.",
   };
 }
-
