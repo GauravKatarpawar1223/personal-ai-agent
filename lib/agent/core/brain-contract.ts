@@ -1,9 +1,18 @@
-
 /**
- * Universal Agent Brain contract.
- * Every user command must use this common structure.
- * Model output is untrusted and must be validated.
- * This contract never grants execution permission.
+ * Universal Agent Brain Contract
+ *
+ * Purpose:
+ * - Represent the user's actual goal.
+ * - Identify primary and secondary intents.
+ * - Extract entities, constraints and references.
+ * - Detect ambiguity and missing information.
+ * - Represent multi-step actions and dependencies.
+ *
+ * Important:
+ * - Model output is untrusted.
+ * - This contract does not execute tools.
+ * - This contract does not grant permissions.
+ * - Permissions must be checked separately by the trusted system.
  */
 
 export const BRAIN_CONTRACT_VERSION = "1.0" as const;
@@ -61,6 +70,7 @@ export interface BrainAction {
 
 export interface BrainResult {
   contractVersion: typeof BRAIN_CONTRACT_VERSION;
+
   decision: BrainDecision;
   language: string;
   userGoal: string;
@@ -74,6 +84,7 @@ export interface BrainResult {
 
   assumptions: string[];
   uncertainties: string[];
+
   clarificationQuestions: BrainClarification[];
 
   actions: BrainAction[];
@@ -87,6 +98,15 @@ export interface BrainValidationResult {
 
 type UnknownRecord = Record<string, unknown>;
 
+const MAX_ACTIONS = 50;
+const MAX_ENTITIES = 100;
+const MAX_CLARIFICATIONS = 20;
+const MAX_TEXT_LENGTH = 10000;
+
+/* ---------------------------------
+   Basic validation helpers
+---------------------------------- */
+
 function isRecord(value: unknown): value is UnknownRecord {
   return (
     typeof value === "object" &&
@@ -96,22 +116,38 @@ function isRecord(value: unknown): value is UnknownRecord {
 }
 
 function isText(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= MAX_TEXT_LENGTH
+  );
+}
+
+function isOptionalText(value: unknown): boolean {
+  return value === undefined || isText(value);
 }
 
 function isScalar(
   value: unknown,
 ): value is string | number | boolean | null {
-  return (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  );
+  if (value === null) return true;
+
+  if (typeof value === "string") {
+    return value.length <= MAX_TEXT_LENGTH;
+  }
+
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+
+  return typeof value === "boolean";
 }
 
 function isTextArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every(isText);
+  return (
+    Array.isArray(value) &&
+    value.every(isText)
+  );
 }
 
 function isIntent(value: unknown): value is BrainIntent {
@@ -123,38 +159,52 @@ function isIntent(value: unknown): value is BrainIntent {
   );
 }
 
+function hasUniqueIds(ids: string[]): boolean {
+  return new Set(ids).size === ids.length;
+}
+
+/* ---------------------------------
+   Action dependency validation
+---------------------------------- */
+
 function validateActionDependencies(
   actions: BrainAction[],
   errors: string[],
 ): void {
-  const actionMap = new Map(
-    actions.map((action) => [action.id, action]),
-  );
+  const actionMap = new Map<string, BrainAction>();
+
+  for (const action of actions) {
+    actionMap.set(action.id, action);
+  }
 
   const visiting = new Set<string>();
   const visited = new Set<string>();
 
+  // Check missing and self dependencies.
   for (const action of actions) {
     for (const dependency of action.dependsOn) {
       if (!actionMap.has(dependency)) {
         errors.push(
-          \`Unknown dependency "\${dependency}" in action "\${action.id}".\`,
+          `Unknown dependency "${dependency}" in action "${action.id}".`,
         );
       }
 
       if (dependency === action.id) {
         errors.push(
-          \`Action "\${action.id}" cannot depend on itself.\`,
+          `Action "${action.id}" cannot depend on itself.`,
         );
       }
     }
   }
 
+  // Detect dependency cycles.
   function visit(id: string): void {
     if (visited.has(id)) return;
 
     if (visiting.has(id)) {
-      errors.push(\`Dependency cycle detected at "\${id}".\`);
+      errors.push(
+        `Dependency cycle detected at "${id}".`,
+      );
       return;
     }
 
@@ -179,6 +229,10 @@ function validateActionDependencies(
   }
 }
 
+/* ---------------------------------
+   Main Brain result validator
+---------------------------------- */
+
 export function validateBrainResult(
   value: unknown,
 ): BrainValidationResult {
@@ -191,24 +245,40 @@ export function validateBrainResult(
     };
   }
 
+  // Contract version.
   if (value.contractVersion !== BRAIN_CONTRACT_VERSION) {
     errors.push("Invalid contract version.");
   }
 
+  // Decision.
+  const validDecisions: BrainDecision[] = [
+    "ready",
+    "needs_clarification",
+    "unsupported",
+  ];
+
   if (
-    value.decision !== "ready" &&
-    value.decision !== "needs_clarification" &&
-    value.decision !== "unsupported"
+    !validDecisions.includes(
+      value.decision as BrainDecision,
+    )
   ) {
     errors.push("Invalid decision.");
   }
 
-  if (!isText(value.language)) errors.push("language is required.");
-  if (!isText(value.userGoal)) errors.push("userGoal is required.");
+  // Basic information.
+  if (!isText(value.language)) {
+    errors.push("language is required.");
+  }
+
+  if (!isText(value.userGoal)) {
+    errors.push("userGoal is required.");
+  }
+
   if (!isIntent(value.primaryIntent)) {
     errors.push("primaryIntent is invalid.");
   }
 
+  // Required arrays.
   const arrayFields = [
     "subIntents",
     "entities",
@@ -222,9 +292,13 @@ export function validateBrainResult(
 
   for (const field of arrayFields) {
     if (!Array.isArray(value[field])) {
-      errors.push(\`\${field} must be an array.\`);
+      errors.push(`${field} must be an array.`);
     }
   }
+
+  /* ---------------------------------
+     Validate sub-intents
+  ---------------------------------- */
 
   const subIntents = Array.isArray(value.subIntents)
     ? value.subIntents
@@ -232,14 +306,27 @@ export function validateBrainResult(
 
   subIntents.forEach((item, index) => {
     if (!isIntent(item)) {
-      errors.push(\`Invalid subIntent at index \${index}.\`);
+      errors.push(
+        `Invalid subIntent at index ${index}.`,
+      );
     }
   });
 
+  /* ---------------------------------
+     Validate entities
+  ---------------------------------- */
+
   const entities: BrainEntity[] = [];
+
   const rawEntities = Array.isArray(value.entities)
     ? value.entities
     : [];
+
+  if (rawEntities.length > MAX_ENTITIES) {
+    errors.push(
+      `Maximum ${MAX_ENTITIES} entities allowed.`,
+    );
+  }
 
   rawEntities.forEach((item, index) => {
     if (
@@ -247,17 +334,27 @@ export function validateBrainResult(
       !isText(item.id) ||
       !isText(item.type) ||
       !isScalar(item.value) ||
-      (item.normalizedValue !== undefined &&
-        !isScalar(item.normalizedValue))
+      (
+        item.normalizedValue !== undefined &&
+        !isScalar(item.normalizedValue)
+      ) ||
+      !isOptionalText(item.sourceText)
     ) {
-      errors.push(\`Invalid entity at index \${index}.\`);
+      errors.push(
+        `Invalid entity at index ${index}.`,
+      );
       return;
     }
 
     entities.push(item as unknown as BrainEntity);
   });
 
+  /* ---------------------------------
+     Validate constraints
+  ---------------------------------- */
+
   const constraints: BrainConstraint[] = [];
+
   const rawConstraints = Array.isArray(value.constraints)
     ? value.constraints
     : [];
@@ -271,16 +368,25 @@ export function validateBrainResult(
       !["explicit", "conversation", "inferred"].includes(
         String(item.source),
       ) ||
-      !["hard", "soft"].includes(String(item.strength))
+      !["hard", "soft"].includes(
+        String(item.strength),
+      )
     ) {
-      errors.push(\`Invalid constraint at index \${index}.\`);
+      errors.push(
+        `Invalid constraint at index ${index}.`,
+      );
       return;
     }
 
     constraints.push(item as unknown as BrainConstraint);
   });
 
+  /* ---------------------------------
+     Validate references
+  ---------------------------------- */
+
   const references: BrainReference[] = [];
+
   const rawReferences = Array.isArray(value.references)
     ? value.references
     : [];
@@ -290,19 +396,39 @@ export function validateBrainResult(
       !isRecord(item) ||
       !isText(item.referenceText) ||
       typeof item.resolved !== "boolean" ||
-      (item.resolved && !isText(item.resolvedValue))
+      (
+        item.resolved &&
+        !isText(item.resolvedValue)
+      ) ||
+      !isOptionalText(item.resolvedValue) ||
+      !isOptionalText(item.sourceMessageId)
     ) {
-      errors.push(\`Invalid reference at index \${index}.\`);
+      errors.push(
+        `Invalid reference at index ${index}.`,
+      );
       return;
     }
 
     references.push(item as unknown as BrainReference);
   });
 
+  /* ---------------------------------
+     Validate clarification questions
+  ---------------------------------- */
+
   const questions: BrainClarification[] = [];
-  const rawQuestions = Array.isArray(value.clarificationQuestions)
+
+  const rawQuestions = Array.isArray(
+    value.clarificationQuestions,
+  )
     ? value.clarificationQuestions
     : [];
+
+  if (rawQuestions.length > MAX_CLARIFICATIONS) {
+    errors.push(
+      `Maximum ${MAX_CLARIFICATIONS} clarification questions allowed.`,
+    );
+  }
 
   rawQuestions.forEach((item, index) => {
     if (
@@ -312,20 +438,31 @@ export function validateBrainResult(
       !isText(item.reason) ||
       typeof item.blocking !== "boolean"
     ) {
-      errors.push(\`Invalid clarification at index \${index}.\`);
+      errors.push(
+        `Invalid clarification at index ${index}.`,
+      );
       return;
     }
 
-    questions.push(item as unknown as BrainClarification);
+    questions.push(
+      item as unknown as BrainClarification,
+    );
   });
 
+  /* ---------------------------------
+     Validate actions
+  ---------------------------------- */
+
   const actions: BrainAction[] = [];
+
   const rawActions = Array.isArray(value.actions)
     ? value.actions
     : [];
 
-  if (rawActions.length > 50) {
-    errors.push("Maximum 50 actions allowed per task.");
+  if (rawActions.length > MAX_ACTIONS) {
+    errors.push(
+      `Maximum ${MAX_ACTIONS} actions allowed per task.`,
+    );
   }
 
   rawActions.forEach((item, index) => {
@@ -339,12 +476,18 @@ export function validateBrainResult(
       !isTextArray(item.dependsOn) ||
       !isText(item.expectedOutcome)
     ) {
-      errors.push(\`Invalid action at index \${index}.\`);
+      errors.push(
+        `Invalid action at index ${index}.`,
+      );
       return;
     }
 
     actions.push(item as unknown as BrainAction);
   });
+
+  /* ---------------------------------
+     Validate assumptions and uncertainties
+  ---------------------------------- */
 
   if (!isTextArray(value.assumptions)) {
     errors.push("Invalid assumptions.");
@@ -354,43 +497,77 @@ export function validateBrainResult(
     errors.push("Invalid uncertainties.");
   }
 
-  const uniqueIds = (ids: string[]) =>
-    new Set(ids).size === ids.length;
+  /* ---------------------------------
+     Validate unique IDs
+  ---------------------------------- */
 
-  if (!uniqueIds(actions.map((item) => item.id))) {
+  if (!hasUniqueIds(actions.map((item) => item.id))) {
     errors.push("Action IDs must be unique.");
   }
 
-  if (!uniqueIds(entities.map((item) => item.id))) {
+  if (!hasUniqueIds(entities.map((item) => item.id))) {
     errors.push("Entity IDs must be unique.");
   }
 
-  if (!uniqueIds(questions.map((item) => item.id))) {
+  if (!hasUniqueIds(questions.map((item) => item.id))) {
     errors.push("Clarification IDs must be unique.");
   }
 
+  /* ---------------------------------
+     Validate action dependencies
+  ---------------------------------- */
+
   validateActionDependencies(actions, errors);
+
+  /* ---------------------------------
+     Validate decision consistency
+  ---------------------------------- */
 
   if (
     value.decision === "ready" &&
     questions.some((item) => item.blocking)
   ) {
-    errors.push("Ready task cannot have blocking questions.");
+    errors.push(
+      "Ready task cannot have blocking questions.",
+    );
   }
 
   if (
     value.decision === "needs_clarification" &&
     questions.length === 0
   ) {
-    errors.push("Clarification question is required.");
+    errors.push(
+      "Clarification question is required.",
+    );
   }
 
-  if (value.decision === "ready" && actions.length === 0) {
-    errors.push("Ready task must contain at least one action.");
+  if (
+    value.decision === "ready" &&
+    actions.length === 0
+  ) {
+    errors.push(
+      "Ready task must contain at least one action.",
+    );
   }
+
+  if (
+    value.decision === "unsupported" &&
+    actions.length > 0
+  ) {
+    errors.push(
+      "Unsupported task cannot contain executable actions.",
+    );
+  }
+
+  /* ---------------------------------
+     Return validation result
+  ---------------------------------- */
 
   if (errors.length > 0) {
-    return { valid: false, errors };
+    return {
+      valid: false,
+      errors,
+    };
   }
 
   return {
@@ -398,5 +575,5 @@ export function validateBrainResult(
     errors: [],
     data: value as unknown as BrainResult,
   };
-}
-
+        }
+                     
