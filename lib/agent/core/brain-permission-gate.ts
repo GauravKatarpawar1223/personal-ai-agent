@@ -1,4 +1,3 @@
-
 import type { BrainPlannedStep } from "./brain-planner";
 import { getAgentTool } from "../tools/registry";
 import { checkToolPermission } from "../tools/permissions";
@@ -29,27 +28,18 @@ export type BrainPermissionDecision =
       reason: string;
     };
 
-/**
- * Trusted operation mapping.
- * The model cannot choose or change these permissions.
- */
 const TRUSTED_OPERATIONS: Record<string, string> = {
   "calendar.search": "search",
   "calendar.create": "create",
   "calendar.update": "update",
   "calendar.delete": "delete",
-
   calculator: "calculate",
   date_time: "get_current_datetime",
-
   "gmail.draft_email": "draft_email",
   "gmail.send_email": "send_email",
-
   "tasks.create_task": "create_task",
-
   "message.prepare": "prepare_message",
   "message.send": "send_message",
-
   "web.research": "research",
 };
 
@@ -66,34 +56,20 @@ function denied(
   };
 }
 
-/**
- * Evaluates permission using trusted registry data.
- *
- * READ    -> runs without approval.
- * PREPARE -> runs without approval.
- * EXECUTE -> requires explicit user approval.
- */
 export function evaluateBrainStepPermission(
   step: BrainPlannedStep,
 ): BrainPermissionDecision {
   const tool = getAgentTool(step.toolId);
 
   if (!tool) {
-    return denied(
-      step.toolId,
-      "This tool is not registered.",
-    );
+    return denied(step.toolId, "This tool is not registered.");
   }
 
   if (!tool.available) {
-    return denied(
-      step.toolId,
-      "This tool is currently unavailable.",
-    );
+    return denied(step.toolId, "This tool is currently unavailable.");
   }
 
-  const expectedOperation =
-    TRUSTED_OPERATIONS[tool.id];
+  const expectedOperation = TRUSTED_OPERATIONS[tool.id];
 
   if (!expectedOperation) {
     return denied(
@@ -109,13 +85,11 @@ export function evaluateBrainStepPermission(
     );
   }
 
-  // Never trust permissionLevel supplied by the LLM or plan.
-  // Always read it from the trusted application registry.
-  const permission = checkToolPermission(
-    tool.permissionLevel,
-  );
+  // Permission always comes from the trusted application registry.
+  const permission = checkToolPermission(tool.permissionLevel);
 
-  if (permission.requiresApproval) {
+  // Execute actions must always wait for explicit user approval.
+  if (tool.permissionLevel === "execute") {
     return {
       allowed: false,
       status: "approval_required",
@@ -123,10 +97,12 @@ export function evaluateBrainStepPermission(
       permissionLevel: "execute",
       requiresApproval: true,
       label: permission.label,
-      reason: "This action needs your explicit approval before execution.",
+      reason:
+        "This action needs your explicit approval before execution.",
     };
   }
 
+  // Only read and prepare permissions can reach this branch.
   return {
     allowed: true,
     status: "allowed",
