@@ -1,5 +1,8 @@
 import { getActiveProvider } from "@/lib/ai";
-import { AiProviderError } from "@/lib/ai/types";
+import {
+  AiProviderError,
+  type AiHistoryMessage,
+} from "@/lib/ai/types";
 
 import {
   BrainModelError,
@@ -50,10 +53,12 @@ export const brainModelAdapter: BrainModel = {
       "- Follow the requested Universal Brain contract exactly.",
     ].join("\n");
 
-    const history = request.messages.map((message) => ({
-      role: message.role === "assistant" ? "agent" : "user",
-      content: message.content,
-    }));
+    const history: AiHistoryMessage[] = request.messages.map(
+      (message) => ({
+        role: message.role === "assistant" ? "agent" : "user",
+        content: message.content,
+      }),
+    );
 
     try {
       const reply = await provider.generateReply({
