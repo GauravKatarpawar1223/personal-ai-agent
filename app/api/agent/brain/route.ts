@@ -9,6 +9,7 @@ import {
 import { logActivity } from "@/lib/data/activity";
 import { brainModelAdapter } from "@/lib/agent/core/brain-model-adapter";
 import { runUniversalBrain } from "@/lib/agent/core/brain-universal-engine";
+import { createBrainGraphPlan } from "@/lib/agent/core/brain-task-graph-planner";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -196,7 +197,10 @@ export async function POST(request: Request) {
           message.role === "user" || message.role === "agent",
       )
       .map((message) => ({
-        role: message.role === "agent" ? "assistant" as const : "user" as const,
+        role:
+          message.role === "agent"
+            ? ("assistant" as const)
+            : ("user" as const),
         content: message.content,
       }));
 
@@ -221,12 +225,61 @@ export async function POST(request: Request) {
           code: brainResponse.code,
           validationErrors: brainResponse.validationErrors,
         },
-        { status: brainResponse.code === "model_not_configured" ? 501 : 502 },
+        {
+          status:
+            brainResponse.code === "model_not_configured"
+              ? 501
+              : 502,
+        },
       );
     }
 
     const result = brainResponse.result;
-    const replyText = buildAssistantReply(result);
+
+    // Validate and dependency-order the generic task graph.
+    // This stage does not select capabilities or execute actions.
+    const graphPlan =
+      result.decision === "ready" && result.taskGraph
+        ? createBrainGraphPlan(result.taskGraph)
+        : null;
+
+    if (
+      result.decision === "ready" &&
+      (!graphPlan || !graphPlan.valid)
+    ) {
+      await logActivity(supabase, {
+        userId,
+        conversationId,
+        action: "Universal Brain task graph ordering failed",
+        tool: "Universal Brain",
+        status: "failed",
+      });
+
+      return NextResponse.json(
+        {
+          error: "The task graph could not be safely ordered.",
+          code: "invalid_task_graph_order",
+          validationErrors:
+            graphPlan && !graphPlan.valid
+              ? graphPlan.errors
+              : ["A ready plan must include a valid task graph."],
+        },
+        { status: 502 },
+      );
+    }
+
+    const plannedResult =
+      graphPlan && graphPlan.valid
+        ? {
+            ...result,
+            taskGraph: {
+              ...graphPlan.graph,
+              steps: graphPlan.orderedSteps,
+            },
+          }
+        : result;
+
+    const replyText = buildAssistantReply(plannedResult);
 
     const agentMessage = await insertMessage(supabase, {
       conversationId,
@@ -240,7 +293,7 @@ export async function POST(request: Request) {
       conversationId,
       action:
         result.decision === "ready"
-          ? "Understood the goal and generated a task graph"
+          ? "Understood the goal and generated a dependency-ordered task graph"
           : "Identified missing information and requested clarification",
       tool: "Universal Brain",
       status: "completed",
@@ -253,8 +306,8 @@ export async function POST(request: Request) {
         version: result.version,
         decision: result.decision,
         primaryIntent: result.primaryIntent,
-        summary: result.taskGraph?.summary ?? null,
-        steps: result.taskGraph?.steps ?? [],
+        summary: plannedResult.taskGraph?.summary ?? null,
+        steps: plannedResult.taskGraph?.steps ?? [],
         clarificationQuestions: result.clarificationQuestions,
         executionStarted: false,
       },
@@ -278,4 +331,4 @@ export async function POST(request: Request) {
       { status: 500 },
     );
   }
-         }
+            }
