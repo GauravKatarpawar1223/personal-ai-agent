@@ -1,3 +1,4 @@
+
 import type {
   AiHistoryMessage,
   AiProvider,
@@ -5,10 +6,20 @@ import type {
 } from "@/lib/ai/types";
 import { AiProviderError } from "@/lib/ai/types";
 
+interface OpenRouterApiError {
+  code?: number;
+  message?: string;
+}
+
 interface OpenRouterResponse {
+  id?: string;
+  model?: string;
+  error?: OpenRouterApiError;
   choices?: Array<{
+    error?: OpenRouterApiError;
+    finish_reason?: string | null;
     message?: {
-      content?: string | null;
+      content?: string | Array<{ type?: string; text?: string }> | null;
     };
   }>;
 }
@@ -58,7 +69,7 @@ export const openRouterProvider: AiProvider = {
           body: JSON.stringify({
             model: "openrouter/free",
             messages,
-            max_tokens: 1024,
+            max_tokens: 2048,
           }),
         }
       );
@@ -69,37 +80,63 @@ export const openRouterProvider: AiProvider = {
       );
     }
 
-    if (!response.ok) {
-      const status = response.status;
-
-      throw new AiProviderError(
-        status === 401 || status === 403
-          ? "OpenRouter authentication failed. Check the server API key."
-          : status === 402
-            ? "OpenRouter account quota or payment limit reached."
-            : status === 429
-              ? "OpenRouter rate limit reached. Try another provider."
-              : `OpenRouter request failed (${status}).`,
-        status
-      );
-    }
+    const rawBody = await response.text();
 
     let data: OpenRouterResponse;
 
     try {
-      data = (await response.json()) as OpenRouterResponse;
+      data = JSON.parse(rawBody) as OpenRouterResponse;
     } catch {
       throw new AiProviderError(
         "OpenRouter returned an invalid response.",
-        502
+        response.ok ? 502 : response.status
       );
     }
 
-    const text = data.choices?.[0]?.message?.content?.trim();
+    if (!response.ok) {
+      const apiError = data.error;
+
+      throw new AiProviderError(
+        apiError?.message?.slice(0, 250) ||
+          `OpenRouter request failed (${response.status}).`,
+        response.status
+      );
+    }
+
+    const choice = data.choices?.[0];
+
+    const apiError = data.error ?? choice?.error;
+
+    if (apiError) {
+      throw new AiProviderError(
+        apiError.message?.slice(0, 250) ||
+          "OpenRouter model generation failed.",
+        apiError.code ?? 502
+      );
+    }
+
+    const content = choice?.message?.content;
+
+    const text =
+      typeof content === "string"
+        ? content.trim()
+        : Array.isArray(content)
+          ? content
+              .filter((part) => part.type === "text" && part.text)
+              .map((part) => part.text)
+              .join("\n")
+              .trim()
+          : "";
 
     if (!text) {
+      const reason = choice?.finish_reason;
+
       throw new AiProviderError(
-        "OpenRouter returned an empty response.",
+        reason === "length"
+          ? "OpenRouter used its output token limit before producing an answer."
+          : reason === "content_filter"
+            ? "OpenRouter could not provide a response because of a content filter."
+            : "OpenRouter returned no text. Try another free model or retry later.",
         502
       );
     }
@@ -110,3 +147,4 @@ export const openRouterProvider: AiProvider = {
     };
   },
 };
+  
