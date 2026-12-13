@@ -69,7 +69,7 @@ export const openRouterProvider: AiProvider = {
           body: JSON.stringify({
             model: "openrouter/free",
             messages,
-            max_tokens: 2048,
+            max_tokens: 8192,
           }),
         }
       );
