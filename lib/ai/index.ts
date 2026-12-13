@@ -1,21 +1,24 @@
 import type { AiProvider } from "@/lib/ai/types";
 import { geminiProvider } from "@/lib/ai/gemini-provider";
+import { openRouterProvider } from "@/lib/ai/openrouter-provider";
+import { multiLlmProvider } from "@/lib/ai/provider-manager";
 
-/**
- * Every provider the app knows how to run, keyed by id. Adding a second
- * provider later means writing a new file like gemini-provider.ts and
- * adding one line here — app/api/agent/chat/route.ts and
- * lib/data/connections.ts never need to change.
- */
 const PROVIDERS: Record<string, AiProvider> = {
-  [geminiProvider.id]: geminiProvider,
+  gemini: geminiProvider,
+  openrouter: openRouterProvider,
+  "multi-llm": multiLlmProvider,
 };
 
-const DEFAULT_PROVIDER_ID = "gemini";
-
-/** Which provider is active, chosen by the optional AI_PROVIDER env var
- *  (defaults to Gemini — the only one implemented so far). */
+/**
+ * Defaults to automatic multi-provider fallback.
+ * Set AI_PROVIDER to a specific provider only when needed.
+ */
 export function getActiveProvider(): AiProvider {
-  const requestedId = process.env.AI_PROVIDER?.trim() || DEFAULT_PROVIDER_ID;
-  return PROVIDERS[requestedId] ?? geminiProvider;
+  const requestedId = process.env.AI_PROVIDER?.trim();
+
+  if (requestedId && PROVIDERS[requestedId]) {
+    return PROVIDERS[requestedId];
+  }
+
+  return multiLlmProvider;
 }
