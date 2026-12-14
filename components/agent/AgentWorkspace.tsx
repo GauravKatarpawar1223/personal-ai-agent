@@ -47,6 +47,8 @@ interface BrainApiSuccess {
 
 interface ApiError {
   error: string;
+  code?: string;
+  validationErrors?: string[];
 }
 
 interface RunState {
@@ -145,7 +147,9 @@ export function AgentWorkspace({
       });
     } catch {
       setRun(null);
-      setError("Couldn't reach the server. Check your connection and try again.");
+      setError(
+        "Couldn't reach the server. Check your connection and try again."
+      );
       return;
     }
 
@@ -154,10 +158,17 @@ export function AgentWorkspace({
       .catch(() => null)) as BrainApiSuccess | ApiError | null;
 
     if (!response.ok || !payload || "error" in payload) {
-      const message =
-        payload && "error" in payload
-          ? payload.error
-          : `Something went wrong (${response.status}).`;
+      let message = `Something went wrong (${response.status}).`;
+
+      if (payload && "error" in payload) {
+        const details = [
+          payload.error,
+          payload.code ? `Code: ${payload.code}` : "",
+          ...(payload.validationErrors ?? []),
+        ].filter(Boolean);
+
+        message = details.join("\n");
+      }
 
       setRun(null);
       setError(message);
@@ -169,7 +180,7 @@ export function AgentWorkspace({
 
       router.replace(
         `/agent?c=${payload.conversationId}`,
-        { scroll: false },
+        { scroll: false }
       );
     }
 
@@ -223,7 +234,7 @@ export function AgentWorkspace({
             {error && (
               <div
                 role="alert"
-                className="ml-9 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-600"
+                className="ml-9 whitespace-pre-wrap rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-600"
               >
                 {error}
               </div>
@@ -240,4 +251,4 @@ export function AgentWorkspace({
       />
     </div>
   );
-  }
+}
