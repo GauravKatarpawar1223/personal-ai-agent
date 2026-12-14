@@ -134,7 +134,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          "The AI provider isn't configured. Check GEMINI_API_KEY in Vercel environment variables.",
+          "The AI provider isn't configured. Check your AI provider environment variables in Vercel.",
       },
       { status: 501 },
     );
@@ -151,7 +151,10 @@ export async function POST(request: Request) {
 
       if (!existing) {
         return NextResponse.json(
-          { error: "That conversation doesn't exist or isn't accessible." },
+          {
+            error:
+              "That conversation doesn't exist or isn't accessible.",
+          },
           { status: 404 },
         );
       }
@@ -196,7 +199,10 @@ export async function POST(request: Request) {
           message.role === "user" || message.role === "agent",
       )
       .map((message) => ({
-        role: message.role === "agent" ? "assistant" as const : "user" as const,
+        role:
+          message.role === "agent"
+            ? "assistant" as const
+            : "user" as const,
         content: message.content,
       }));
 
@@ -221,11 +227,46 @@ export async function POST(request: Request) {
           code: brainResponse.code,
           validationErrors: brainResponse.validationErrors,
         },
-        { status: brainResponse.code === "model_not_configured" ? 501 : 502 },
+        {
+          status:
+            brainResponse.code === "model_not_configured"
+              ? 501
+              : 502,
+        },
       );
     }
 
     const result = brainResponse.result;
+
+    let savedTaskId: string | null = null;
+
+    // Save a valid task plan for the authenticated user.
+    // Clarification responses are not stored as executable task plans.
+    if (result.decision === "ready" && result.taskGraph) {
+      const { data: savedTask, error: saveError } =
+        await supabase
+          .from("brain_tasks")
+          .insert({
+            user_id: userId,
+            conversation_id: conversationId,
+            original_goal: userMessage,
+            plan_summary: result.taskGraph.summary,
+            task_graph: result.taskGraph,
+            status: "planned",
+          })
+          .select("id")
+          .single();
+
+      if (saveError || !savedTask) {
+        throw new Error(
+          saveError?.message ??
+            "Could not save the generated task plan.",
+        );
+      }
+
+      savedTaskId = savedTask.id;
+    }
+
     const replyText = buildAssistantReply(result);
 
     const agentMessage = await insertMessage(supabase, {
@@ -240,7 +281,7 @@ export async function POST(request: Request) {
       conversationId,
       action:
         result.decision === "ready"
-          ? "Understood the goal and generated a task graph"
+          ? "Understood the goal, generated a task graph and saved the plan"
           : "Identified missing information and requested clarification",
       tool: "Universal Brain",
       status: "completed",
@@ -256,6 +297,7 @@ export async function POST(request: Request) {
         summary: result.taskGraph?.summary ?? null,
         steps: result.taskGraph?.steps ?? [],
         clarificationQuestions: result.clarificationQuestions,
+        taskId: savedTaskId,
         executionStarted: false,
       },
     });
@@ -278,4 +320,4 @@ export async function POST(request: Request) {
       { status: 500 },
     );
   }
-         }
+      }
